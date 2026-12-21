@@ -97,7 +97,7 @@ def write_tables(root: Path, res: dict, log=print):
         "red_depth_m": shape[0]["depth"], "white_depth_m": shape[1]["depth"],
         "red_centroid_x": shape[0]["cx"], "white_centroid_x": shape[1]["cx"],
         "red_dist_cum_m": t["dist"][:, 0], "white_dist_cum_m": t["dist"][:, 1],
-        "red_passes_cum": t["passes"][:, 0], "white_passes_cum": t["passes"][:, 1],
+        "red_passes_cum": t["passes"][:, 0], "white_passes_cum": t["passes"][:, 1], "total_passes_cum": t["passes"].sum(1),
     })
     fs.round(3).to_csv(out / "frame_stats.csv", index=False)
 
@@ -138,6 +138,7 @@ def summary(root: Path, res: dict) -> dict:
         "ball_located_pct": round(float((~np.isnan(res["ball_pos"][:, 0])).mean() * 100), 1),
         "ball_detected_pct": round(float(res["ball_measured"].mean() * 100), 1),
         "passes": {k: sum(1 for e in ev if e["type"] == "pass" and e["team"] == i) for i, k in enumerate(["red", "white"])},
+        "passes_total": sum(1 for e in ev if e["type"] == "pass"),
         "turnovers_won": {k: sum(1 for e in ev if e["type"] == "turnover" and e["team"] == i) for i, k in enumerate(["red", "white"])},
         "duels_won": {k: sum(1 for e in ev if e["type"] == "duel" and e["team"] == i) for i, k in enumerate(["red", "white"])},
         "space_control_mean_pct": {k: round(float(np.nanmean(t["ctrl"][:, i]) * 100), 1) for i, k in enumerate(["red", "white"])},

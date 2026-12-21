@@ -211,9 +211,9 @@ def _team_sprints(P):
     out = [0, 0]
     sp = np.nan_to_num(P.speed, nan=0.0)
     for m in range(len(P.pos)):
-        if P.team[m] < 0 or P.role[m] in (3, 4):
+        if not P.counted()[m]:                       # same rule as the sprint count in summary.json
             continue
-        out[P.team[m]] += len(stats.runs(sp[m] > stats.SPRINT, int(FPS)))
+        out[P.team[m]] += len(stats.runs(sp[m] > stats.SPRINT, int(stats.SPRINT_MIN * FPS)))
     return out
 
 
@@ -268,7 +268,7 @@ def make_outro_ctx(scene, last_annotated: np.ndarray, summary: dict) -> OutroCtx
         ("POSSESSION", s["possession_pct"]["red"], s["possession_pct"]["white"], "{:.0f}%", 100),
         ("SPACE CONTROL", s["space_control_mean_pct"]["red"], s["space_control_mean_pct"]["white"], "{:.0f}%", 100),
         ("BALL IN ATTACKING THIRD", s["field_tilt_pct"]["red"], s["field_tilt_pct"]["white"], "{:.0f}%", 100),
-        ("PASSES", s["passes"]["red"], s["passes"]["white"], "{:.0f}", None),
+        (f"PASSES   |   {s['passes_total']} TOTAL", s["passes"]["red"], s["passes"]["white"], "{:.0f}", None),
         ("BALL WON", s["turnovers_won"]["red"] + s["duels_won"]["red"], s["turnovers_won"]["white"] + s["duels_won"]["white"], "{:.0f}", None),
         ("SPRINTS", sp[0], sp[1], "{:.0f}", None),
         ("DISTANCE RUN  km", s["tracked_distance_km"]["red"], s["tracked_distance_km"]["white"], "{:.2f}", None),
@@ -285,6 +285,7 @@ def make_outro_ctx(scene, last_annotated: np.ndarray, summary: dict) -> OutroCtx
     tiles = [
         ("TOP SPEED", f"{top_kmh:.1f}", "km/h", TEAM_COL(scene.top_team[-1])),
         ("LONGEST PASS", f"{s['ball']['longest_pass_m']:.1f}", "m", GOLD),
+        ("TOTAL PASSES", f"{s['passes_total']}", f"{s['passes']['red']} Red + {s['passes']['white']} White", S.WHITE),
         ("SPRINTS  OVER 21.6 KM/H", f"{s['sprints']}", "runs", S.WHITE),
     ]
     return OutroCtx(last_annotated, dark(last_annotated, 0.22, 16), rows, tiles, panels, "", s, int(P.red_defends))
@@ -377,8 +378,9 @@ def outro_frame(k: int, ctx: OutroCtx) -> np.ndarray:
             aa = min(max(a, 0), 1) * w_c
             if aa <= 0.01:
                 continue
-            tw = 480
-            x0 = 960 - (3 * tw + 2 * 40) / 2 + n * (tw + 40)
+            nt = len(ctx.tiles)
+            tw = 410
+            x0 = 960 - (nt * tw + (nt - 1) * 30) / 2 + n * (tw + 30)
             y0 = 250 + (1 - min(a, 1)) * 40
             S.panel(f, x0, y0, x0 + tw, y0 + 260, S.INK, 0.66 * aa, 28)
             S.put_text(f, label, x0 + tw / 2, y0 + 50, 20, "bold", MUTED, "m", alpha=aa, spacing=4.0, shadow=False)
@@ -387,8 +389,8 @@ def outro_frame(k: int, ctx: OutroCtx) -> np.ndarray:
                 shown = f"{v:.1f}" if "." in val else f"{v:.0f}"
             except ValueError:
                 shown = val
-            S.put_text(f, shown, x0 + tw / 2 - 30, y0 + 140, 110, "bold", col, "m", alpha=aa, shadow=False)
-            S.put_text(f, unit, x0 + tw / 2 + S.text_size(shown, 110)[0] / 2 - 10, y0 + 172, 28, "regular", MUTED, "l", alpha=aa, shadow=False)
+            S.put_text(f, shown, x0 + tw / 2, y0 + 125, 100, "bold", col, "m", alpha=aa, shadow=False)
+            S.put_text(f, unit, x0 + tw / 2, y0 + 212, 26, "regular", MUTED, "m", alpha=aa, shadow=False)
         a = S.ease_out((t - (cc[0] + 1.3)) / 0.8) * w_c
         S.put_text(f, "AI MATCH ANALYTICS", 960, 640 - (1 - a) * 20, 64, "bold", S.WHITE, "m", alpha=a, spacing=8.0, shadow=False)
         S.fill_rrect(f, 760, 696, 960, 704, RED, a, 4)

@@ -10,7 +10,7 @@ Stages, in order (results land in out/):
     detect     players and ball candidates, tiled YOLO26x on the GPU   -> detections.npz   ~14 min
     analyse    tracks, teams, ball, possession, stats                  -> *.csv, summary.json  ~5 min
     report     figures                                                 -> report.png
-    render     annotated video                                         -> annotated.mp4    ~15 min
+    render     annotated video (8 worker processes)                    -> annotated.mp4    ~10 min
     clips      short highlight clips cut from the annotated video      -> clips/
 """
 from __future__ import annotations
@@ -62,12 +62,8 @@ def stage_report():
 
 
 def stage_render():
-    from artis import analyse, render
-    res = analyse.load(ROOT)
-    import json
-    scene = render.make_scene(res["world"], res["P"], res["ball_pos"], res["ball_measured"], res["owner"], res["table"], res["events"])
-    summary = json.loads((OUT / "summary.json").read_text())
-    render.render(scene, VIDEO, OUT / "annotated.mp4", summary)
+    from artis import render
+    render.render_parallel(ROOT, VIDEO, OUT / "annotated.mp4", workers=8)
 
 
 def stage_clips():

@@ -11,6 +11,7 @@
   "red": 6,
   "white": 18
  },
+ "passes_total": 24,
  "turnovers_won": {
   "red": 5,
   "white": 5
@@ -24,15 +25,15 @@
   "white": 61.2
  },
  "tracked_distance_km": {
-  "red": 6.12,
-  "white": 5.25
+  "red": 5.73,
+  "white": 4.96
  },
- "top_speed_kmh": 30.6,
- "sprints": 43,
+ "top_speed_kmh": 28.8,
+ "sprints": 37,
  "tracks": {
   "raw": 890,
   "after_cleaning": 425,
-  "players_kept": 225,
+  "players_kept": 212,
   "all_after_linking": 284
  },
  "team_shape_median_when_6plus_in_view": {
@@ -51,16 +52,16 @@
  },
  "distance_by_speed_band_m": {
   "red": {
-   "walk": 1974.0,
-   "jog": 2706.0,
-   "run": 1199.0,
-   "sprint": 238.0
+   "walk": 1904.0,
+   "jog": 2540.0,
+   "run": 1118.0,
+   "sprint": 170.0
   },
   "white": {
-   "walk": 1893.0,
-   "jog": 2254.0,
-   "run": 894.0,
-   "sprint": 210.0
+   "walk": 1827.0,
+   "jog": 2159.0,
+   "run": 812.0,
+   "sprint": 163.0
   }
  },
  "field_tilt_pct": {

@@ -146,6 +146,10 @@ def link_tracks(tracks, max_gap_s: float = 6.0, max_speed: float = 5.0):
     return merged
 
 
+MIN_SEG = int(1.5 * FPS)
+EDGE = int(0.4 * FPS)
+
+
 def smooth_speed(P: Players, win_s: float = 0.6):
     """Speed from positions over a window (the filter speed is a bit noisy), with the physical maximum respected."""
     k = max(int(round(win_s * FPS)) | 1, 3)
@@ -157,13 +161,16 @@ def smooth_speed(P: Players, win_s: float = 0.6):
         # contiguous segments
         seg = np.split(f, np.where(np.diff(f) > 1)[0] + 1)
         for s in seg:
-            if len(s) < 5:
+            if len(s) < MIN_SEG:                       # a fragment this short has no trustworthy speed
                 continue
             xy = P.pos[m, s]
             kk = min(k, len(s) if len(s) % 2 else len(s) - 1)
             v = np.gradient(xy, axis=0) * FPS
             v = uniform_filter1d(v, kk, axis=0, mode="nearest")
-            sp[m, s] = np.minimum(np.hypot(v[:, 0], v[:, 1]), 9.0)
+            vv = np.minimum(np.hypot(v[:, 0], v[:, 1]), 9.0)
+            vv[:EDGE] = np.nan                         # the first and last 0.4 s of a fragment are one-sided estimates
+            vv[-EDGE:] = np.nan
+            sp[m, s] = vv
     P.speed = sp
 
 

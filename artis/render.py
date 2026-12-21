@@ -380,7 +380,7 @@ def draw_hud(scene: Scene, frame: np.ndarray, i: int, dy: int = 0):
     f2 = lambda v, fmt: fmt.format(v) if not np.isnan(v) else "--"
     cards = [
         ("SPACE CONTROL", f2(c[0] * 100, "{:.0f}%"), f2(c[1] * 100, "{:.0f}%"), c[0] / (c[0] + c[1]) if not np.isnan(c[0]) else np.nan),
-        ("PASSES", f"{ps[0]}", f"{ps[1]}", np.nan),
+        (f"PASSES   TOTAL {ps[0] + ps[1]}", f"{ps[0]}", f"{ps[1]}", np.nan),
         ("TEAM AREA  m\u00b2", f2(a[0], "{:.0f}"), f2(a[1], "{:.0f}"), np.nan),
         ("DISTANCE RUN  km", f"{d[0]:.2f}", f"{d[1]:.2f}", np.nan),
     ]
@@ -485,3 +485,90 @@ def render(scene: Scene, video, out, summary: dict, limit: int | None = None, lo
     proc.wait()
     cap.release()
     log(f"  wrote {out}  ({titles.N_INTRO + n + titles.N_OUTRO} frames)", flush=True)
+
+
+# ------------------------------------------------------------------ parallel video
+
+_FF = ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "2"]
+
+
+def _open_ffmpeg(path):
+    import subprocess
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "1920x1080", "-r", f"{FPS}", "-i", "-"] + _FF + [str(path)]
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
+
+def _worker(args):
+    """One piece of the video (intro, a range of match frames, or the outro) written to its own file."""
+    from pathlib import Path
+    import json
+    from . import analyse, titles
+    cv2.setNumThreads(1)
+    root, video, kind, a, b, path = args
+    root = Path(root)
+    res = analyse.load(root)
+    scene = make_scene(res["world"], res["P"], res["ball_pos"], res["ball_measured"], res["owner"], res["table"], res["events"])
+    summary = json.loads((root / "out" / "summary.json").read_text())
+    cap = cv2.VideoCapture(str(video))
+
+    def match_frame(i):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+        ok, f = cap.read()
+        return f if ok else None
+
+    proc = _open_ffmpeg(path)
+    if kind == "intro":
+        raw = match_frame(0)
+        ctx = titles.make_intro_ctx(scene, draw_frame(scene, raw.copy(), 0, hud_in=0.0), raw)
+        for k in range(titles.N_INTRO):
+            proc.stdin.write(titles.intro_frame(k, ctx).tobytes())
+    elif kind == "outro":
+        n = scene.P.n
+        last = draw_frame(scene, match_frame(n - 1), n - 1)
+        ctx = titles.make_outro_ctx(scene, last, summary)
+        for k in range(titles.N_OUTRO):
+            proc.stdin.write(titles.outro_frame(k, ctx).tobytes())
+    else:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, a)
+        prev = None
+        for i in range(a, b):
+            ok, f = cap.read()
+            if not ok:
+                f = prev
+            prev = f
+            proc.stdin.write(draw_frame(scene, f.copy(), i, hud_in=min(1.0, i / (1.2 * FPS))).tobytes())
+    proc.stdin.close()
+    proc.wait()
+    return kind, a, str(path)
+
+
+def render_parallel(root, video, out, workers: int = 8, limit: int | None = None, log=print):
+    """Same video as render(), cut into pieces that are drawn by separate processes and joined without re-encoding."""
+    import subprocess
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+    from pathlib import Path
+    from . import analyse, titles
+    root, out = Path(root), Path(out)
+    n = analyse.load(root)["P"].n if limit is None else limit
+    tmp = out.parent / "_parts"
+    tmp.mkdir(exist_ok=True)
+    for old in tmp.glob("*.mp4"):
+        old.unlink()
+    pieces = max(workers, 8)
+    edges = np.linspace(0, n, pieces + 1).astype(int)
+    jobs = [(str(root), str(video), "outro", 0, 0, tmp / "p9_outro.mp4"), (str(root), str(video), "intro", 0, 0, tmp / "p0_intro.mp4")]
+    jobs += [(str(root), str(video), "match", int(edges[k]), int(edges[k + 1]), tmp / f"p1_{k:02d}.mp4") for k in range(pieces)]
+    t0 = time.time()
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for kind, a, path in ex.map(_worker, jobs):
+            log(f"  done {Path(path).name}  {(time.time() - t0) / 60:.1f} min", flush=True)
+    parts = sorted(tmp.glob("p*.mp4"))
+    lst = tmp / "list.txt"
+    lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart", str(out)], check=True)
+    for p in parts:
+        p.unlink()
+    lst.unlink()
+    tmp.rmdir()
+    log(f"  wrote {out}", flush=True)

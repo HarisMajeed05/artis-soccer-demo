@@ -21,7 +21,7 @@ Left out on purpose: shots and goals (none in the clip and the ball is too small
 
 `annotated.mp4` (title animation, player rings with speed pills, ball trail, space control painted on the grass, live tactical minimap, scoreboard and stat cards, closing final-result screen with heatmaps), `report.png`, `players.csv`, `frame_stats.csv`, `positions.csv`, `events.csv`, `summary.json` and highlight clips in `clips/`.
 
-Headline numbers for the clip: possession Red 40% / White 60% (of the 64% of the time the ball was controlled), 24 passes (Red 6, White 18), ball in White's attacking third 65% of the time (Red defends the right-hand goal), space control Red 39% / White 61% of the part of the pitch in view, top speed 30.6 km/h, 43 sprints.
+Headline numbers for the clip: possession Red 40% / White 60% (of the 64% of the time the ball was controlled), 24 passes (Red 6, White 18), ball in White's attacking third 65% of the time (Red defends the right-hand goal), space control Red 39% / White 61% of the part of the pitch in view, top speed 28.8 km/h (accurate to roughly 2-3 km/h at the far side of the pitch), 37 sprints.
 
 ## 3. Accuracy: what I measured, and on what
 
@@ -34,7 +34,9 @@ Headline numbers for the clip: possession Red 40% / White 60% (of the 64% of the
 | Team assignment | about **95%** correct, the errors are people in the stands behind the far touchline | 72 random boxes inspected |
 | Ball | seen by the detector in **60%** of frames, located (with gaps up to 0.7 s bridged) in **76%**; **about 93%** of the detected positions are the real ball (56 of 60 checked) | 60 random frames inspected |
 | Speed | a person standing still reads 0.04-0.15 m/s on the near side, so the noise floor is about **0.4 km/h** near the camera and roughly 3 to 4 times that at the far touchline (pixels are smaller there) | people standing on the touchline |
-| Plausibility | 99.9% of speed samples are below 7.6 m/s (27 km/h), maximum 8.5 m/s (30.6 km/h) | 180 k speed samples of all tracked players |
+| Plausibility | 99.9% of speed samples are below 7.3 m/s (26.4 km/h), maximum 8.0 m/s (28.8 km/h), held above 24 km/h for 2 s and confirmed by the net distance covered over 1 s | 172 k speed samples of all tracked players |
+| Speed error by distance | players who stand almost still read 0.3 m/s (1.1 km/h) at 20-40 m from the camera, 0.35 m/s at 40-60 m and 0.45 m/s (1.6 km/h) at 60-80 m, so expect about **1-2.5 km/h** of noise, more at the far touchline. Accelerations are physical: the median is 0.35 m/s2, the 99th percentile 2.6-3.5 m/s2 and only 0.01% of samples exceed 7 m/s2, at every distance | 167 k acceleration samples and 225 standing-still windows |
+| Speed outliers removed | an earlier version showed 30.6 km/h. It came from a 1.2 s track fragment far from the camera, where the first and last 0.4 s of a fragment are one-sided estimates. Speeds are now only reported inside fragments of 1.5 s or more, minus 0.4 s at each end, which also lowers distance by about 6% | audit of the 15 fastest samples |
 
 There is no ground truth for this clip (no GPS, no labelled frames), so these are consistency checks and small hand audits, not benchmark scores. A proper number (HOTA or IDF1 for tracking, error against GPS for speed) needs about two hours of labelling of a minute or two.
 
@@ -57,7 +59,7 @@ There is no ground truth for this clip (no GPS, no labelled frames), so these ar
 3. **Identity**: shirt-number reading plus an appearance embedding (re-ID), and a roster, so the same player keeps the same ID across 90 minutes.
 4. **Automatic pitch calibration**: a line and keypoint model that finds the pitch in the first frame of any venue, then the same rotation-and-zoom solution as here, with a sliding window for long matches (the full-clip bundle adjustment here would not scale to 160 k frames as is).
 5. **Event detection**: ball contact from pose plus ball proximity, then passes, shots, goals, set pieces, offside; a 3D ball estimate for lofted balls.
-6. **Speed**: the clip took about 40 minutes on one RTX 5070 (detection 14 min, camera solve 10 min, render 15 min). A 90-minute match needs batching, TensorRT, and a lighter camera step to run within a few hours, or near real time with fewer tiles.
+6. **Speed**: the clip took about 40 minutes on one RTX 5070 (detection 14 min, camera solve 10 min, render 10 min on 8 processes). A 90-minute match needs batching, TensorRT, and a lighter camera step to run within a few hours, or near real time with fewer tiles.
 
 ## 6. Models and method
 
