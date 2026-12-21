@@ -64,8 +64,10 @@ def stage_report():
 def stage_render():
     from artis import analyse, render
     res = analyse.load(ROOT)
-    scene = render.make_scene(res["world"], res["P"], res["ball_pos"], res["ball_measured"], res["owner"], res["table"])
-    render.render(scene, VIDEO, OUT / "annotated.mp4")
+    import json
+    scene = render.make_scene(res["world"], res["P"], res["ball_pos"], res["ball_measured"], res["owner"], res["table"], res["events"])
+    summary = json.loads((OUT / "summary.json").read_text())
+    render.render(scene, VIDEO, OUT / "annotated.mp4", summary)
 
 
 def stage_clips():

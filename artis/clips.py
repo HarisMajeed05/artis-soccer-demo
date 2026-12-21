@@ -70,10 +70,12 @@ def make(root: Path, res: dict, log=print):
     src = root / "out" / "annotated.mp4"
     dst = root / "out" / "clips"
     dst.mkdir(exist_ok=True)
+    from . import titles
+    lead = titles.N_INTRO / FPS                       # the video opens with the title animation
     total = res["P"].n / FPS
     rows = []
     for name, start, length in pick(res, total):
-        _cut(src, dst / f"{name}.mp4", start, length)
+        _cut(src, dst / f"{name}.mp4", start + lead, length)
         rows.append({"clip": f"{name}.mp4", "start_s": round(start, 1), "length_s": round(length, 1)})
         log(f"  {name}: {start:.0f}s +{length:.0f}s")
     pd.DataFrame(rows).to_csv(dst / "index.csv", index=False)

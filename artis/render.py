@@ -1,37 +1,40 @@
-"""Draw the analytics on the video: ground-plane space control, speed chips, ball trail, tactical minimap, stats bar."""
+"""Draw the analytics on the video: soft space control on the grass, player rings and speed pills, ball trail,
+tactical minimap, scoreboard and stat cards, event toasts."""
 from __future__ import annotations
 
-import subprocess
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
 from . import stats, world as W
-from .stats import FPS, GRID, GXX, GYY
+from . import style as S
+from .stats import FPS, GXX
 
-RED = (52, 52, 225)            # BGR, the maroon team on screen
-WHITE_FILL = (235, 175, 70)    # the white team is filled sky blue so it separates from the lines and the grass
-WHITE_DOT = (245, 245, 245)
-YELLOW = (0, 215, 255)
-TEAM_FILL = [RED, WHITE_FILL]
+RED, BLUE, GOLD = S.RED, S.BLUE, S.GOLD
+TEAM = [RED, BLUE]
 TEAM_NAME = ["RED", "WHITE"]
-FONT = cv2.FONT_HERSHEY_DUPLEX
-SS = 4.6                       # minimap pixels per metre
+SS = 5.0                                  # minimap pixels per metre
+PAD = 12
+SPRINT_KMH = stats.SPRINT * 3.6
+TOAST_S = 2.4
 
 
 @dataclass
 class Scene:
     world: W.World
     P: stats.Players
-    ball: np.ndarray             # (n,2) pitch metres, NaN unknown
-    ball_measured: np.ndarray    # (n,) bool, a detection supports this frame
-    owner: np.ndarray            # (n,) track index or -1
+    ball: np.ndarray
+    ball_measured: np.ndarray
+    owner: np.ndarray
     table: dict
-    ctrl_s: np.ndarray           # smoothed space control (n,2)
-    area_s: np.ndarray           # smoothed team hull area (n,2)
+    ctrl_s: np.ndarray
+    area_s: np.ndarray
+    top_kmh: np.ndarray                  # best speed so far (km/h) and the team that holds it
+    top_team: np.ndarray
+    toasts: list = field(default_factory=list)   # (frame, kind, title, sub, team)
+    events: list = field(default_factory=list)
 
 
 def smooth_nan(a: np.ndarray, k: int = 31) -> np.ndarray:
@@ -45,83 +48,109 @@ def smooth_nan(a: np.ndarray, k: int = 31) -> np.ndarray:
     return out
 
 
-def make_scene(world, P, ball, ball_measured, owner, table) -> Scene:
+def make_scene(world, P, ball, ball_measured, owner, table, events=None) -> Scene:
+    n = P.n
     ctrl_s = np.stack([smooth_nan(table["ctrl"][:, t]) for t in (0, 1)], 1)
     area_s = np.stack([smooth_nan(table["shape"][t]["area"]) for t in (0, 1)], 1)
-    return Scene(world, P, ball, ball_measured, owner, table, ctrl_s, area_s)
+    sp = np.nan_to_num(P.speed, nan=0.0) * 3.6
+    sp[P.team < 0] = 0
+    best_i = sp.argmax(0)
+    best = sp[best_i, np.arange(n)]
+    top = np.maximum.accumulate(best)
+    top_team = np.zeros(n, int)
+    cur = 0
+    for i in range(n):
+        if best[i] >= top[i] - 1e-9:
+            cur = max(P.team[best_i[i]], 0)
+        top_team[i] = cur
+    toasts = []
+    for e in (events or []):
+        if e["type"] == "pass":
+            toasts.append((e["end"], "pass", "PASS", f"{e['dist']:.0f} m", e["team"]))
+        elif e["type"] == "turnover":
+            toasts.append((e["end"], "turn", "BALL WON", TEAM_NAME[e["team"]].title(), e["team"]))
+    for m in range(len(P.pos)):
+        if P.team[m] < 0 or P.role[m] in (3, 4):
+            continue
+        v = sp[m] / 3.6
+        for a, b in stats.runs(v > stats.SPRINT, int(FPS)):
+            toasts.append((a, "sprint", "SPRINT", f"{sp[m, a:b].max():.0f} km/h", int(P.team[m])))
+    toasts.sort()
+    kept, last = [], {}
+    for t in toasts:                                  # no two toasts of one kind within 3 s
+        if t[0] - last.get(t[1], -999) < 3 * FPS:
+            continue
+        last[t[1]] = t[0]
+        kept.append(t)
+    return Scene(world, P, ball, ball_measured, owner, table, ctrl_s, area_s, top, top_team, kept, events or [])
 
 
-def _pitch_image() -> np.ndarray:
-    from . import pitch
-    pad = 14
-    w, h = int(W.LENGTH * SS) + 2 * pad, int(W.WIDTH * SS) + 2 * pad
-    img = np.full((h, w, 3), (36, 92, 40), np.uint8)
-    for name, poly in pitch.lines(W.LENGTH, W.WIDTH, parts=("centre", "outline", "boxes")).items():
-        pts = np.c_[(poly[:, 0] + W.LENGTH / 2) * SS + pad, (poly[:, 1] + W.WIDTH / 2) * SS + pad].astype(np.int32)
-        cv2.polylines(img, [pts], False, (225, 235, 225), 1, cv2.LINE_AA)
-    return img
+# ------------------------------------------------------------------ ground
+
+def _team_idx(P, i):
+    red = np.where((P.team == 0) & ~np.isnan(P.pos[:, i, 0]))[0]
+    wht = np.where((P.team == 1) & ~np.isnan(P.pos[:, i, 0]))[0]
+    return red, wht
 
 
-_PITCH = None
-
-
-def to_map(xy: np.ndarray, pad: int = 14) -> np.ndarray:
-    return np.c_[(xy[:, 0] + W.LENGTH / 2) * SS + pad, (xy[:, 1] + W.WIDTH / 2) * SS + pad]
-
-
-def ground_voronoi(scene: Scene, frame: np.ndarray, i: int, alpha: float = 0.22) -> np.ndarray:
+def ground_overlay(scene: Scene, frame: np.ndarray, i: int, strength: float = 1.0):
+    """Soft tint of the grass by who is closest, fading where no player is near; a thin line where the control changes."""
     world, P = scene.world, scene.P
-    sel = np.where((P.team >= 0) & ~np.isnan(P.pos[:, i, 0]))[0]
-    if len(sel) < 3:
-        return frame
-    xs = np.arange(2, 1920, 4); ys = np.arange(346, 1080, 4)
+    red, wht = _team_idx(P, i)
+    if len(red) < 1 or len(wht) < 1 or len(red) + len(wht) < 4:
+        return
+    st = 6
+    xs = np.arange(0, 1920, st); ys = np.arange(348, 1080, st)
     gx, gy = np.meshgrid(xs, ys)
     pts = np.c_[gx.ravel(), gy.ravel()].astype(float)
     xy = world.to_pitch(i, pts)
-    on = (np.abs(xy[:, 0]) <= W.LENGTH / 2) & (np.abs(xy[:, 1]) <= W.WIDTH / 2)
-    _, nn = cKDTree(P.pos[sel, i]).query(xy)
-    lab = P.team[sel][nn].reshape(gx.shape)
-    on = on.reshape(gx.shape)
-    layer = np.zeros(lab.shape + (3,), np.uint8)
-    layer[lab == 0] = RED
-    layer[lab == 1] = WHITE_FILL
-    big = cv2.resize(layer, (xs.size * 4, ys.size * 4), interpolation=cv2.INTER_NEAREST)
-    onb = cv2.resize(on.astype(np.uint8), (xs.size * 4, ys.size * 4), interpolation=cv2.INTER_NEAREST).astype(bool)
-    labb = cv2.resize(lab.astype(np.uint8) + 1, (xs.size * 4, ys.size * 4), interpolation=cv2.INTER_NEAREST)
-    edge = np.zeros(labb.shape, bool)
-    edge[:, 1:] |= labb[:, 1:] != labb[:, :-1]
-    edge[1:, :] |= labb[1:, :] != labb[:-1, :]
-    y0, x0 = 346 - 2, 2 - 2
-    reg = frame[y0:y0 + big.shape[0], x0:x0 + big.shape[1]] if False else None
-    H, Wd = big.shape[:2]
-    y1 = min(1080, 344 + H); hh = y1 - 344
-    roi = frame[344:y1, 0:min(1920, Wd)]
-    bg = big[:hh, :roi.shape[1]]; m = onb[:hh, :roi.shape[1]]; e = edge[:hh, :roi.shape[1]] & m
-    blend = (roi * (1 - alpha) + bg * alpha).astype(np.uint8)
-    roi[m] = blend[m]
-    e = cv2.dilate(e.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & m
-    roi[e] = (roi[e] * 0.35 + 255 * 0.65).astype(np.uint8)
-    return frame
+    dR = cKDTree(P.pos[red, i]).query(xy)[0]
+    dW = cKDTree(P.pos[wht, i]).query(xy)[0]
+    on = ((np.abs(xy[:, 0]) <= W.LENGTH / 2) & (np.abs(xy[:, 1]) <= W.WIDTH / 2)).reshape(gx.shape).astype(np.float32)
+    s = ((dW - dR) / (dW + dR + 1e-6)).reshape(gx.shape).astype(np.float32)
+    dmin = np.minimum(dR, dW).reshape(gx.shape).astype(np.float32)
+    wR = 1 / (1 + np.exp(-s * 6.0))
+    a = 0.28 * np.clip(1 - (dmin - 3) / 20, 0.0, 1.0) * on * strength
+    h, w = s.shape
+    up = (w * st, h * st)
+    wR_u = cv2.resize(wR, up, interpolation=cv2.INTER_LINEAR)
+    a_u = cv2.GaussianBlur(cv2.resize(a, up, interpolation=cv2.INTER_LINEAR), (0, 0), 3)
+    roi = frame[348:348 + up[1], :up[0]]
+    col = wR_u[..., None] * np.array(RED, np.float32) + (1 - wR_u[..., None]) * np.array(BLUE, np.float32)
+    roi[:] = (roi * (1 - a_u[..., None]) + col * a_u[..., None]).astype(np.uint8)
+    gy_, gx_ = np.gradient(s, st)
+    d_px = np.abs(s) / (np.hypot(gx_, gy_) + 1e-6)                      # distance to the control boundary in pixels
+    d_up = cv2.resize(d_px.astype(np.float32), up, interpolation=cv2.INTER_LINEAR)
+    gate = np.clip(cv2.resize((on * np.clip(1 - (dmin - 2) / 9, 0, 1) * strength).astype(np.float32), up, interpolation=cv2.INTER_LINEAR), 0, 1)
+    la = np.clip(1.6 - d_up / 1.6, 0, 1) * gate * 0.75
+    roi[:] = (roi * (1 - la[..., None]) + 255 * la[..., None]).astype(np.uint8)
 
 
-def _chip(img, text, org, fill, scale=0.5, taken=None):
-    """Draw a label above `org`; if it would cover a label already drawn, move it up once, else skip it."""
-    (tw, th), _ = cv2.getTextSize(text, FONT, scale, 1)
-    w, h = tw + 10, th + 8
-    x = int(org[0] - tw / 2 - 5)
-    for shift in (0, h + 3):
-        y = int(org[1] - th - 6) - shift
-        box = (x, y, x + w, y + h)
-        if taken is None or not any(box[0] < t[2] and box[2] > t[0] and box[1] < t[3] and box[3] > t[1] for t in taken):
+# ------------------------------------------------------------------ players and ball
+
+def _pill(frame, text, size, cx, bottom, team_col, taken, gold=False):
+    tw, th = S.text_size(text, size)
+    w, h = tw + 22, size + 12
+    x0 = int(cx - w / 2)
+    box = None
+    for shift in (0, h + 4, 2 * (h + 4)):
+        y0 = int(bottom - h) - shift
+        b = (x0, y0, x0 + w, y0 + h)
+        if not any(b[0] < t[2] + 2 and b[2] > t[0] - 2 and b[1] < t[3] + 1 and b[3] > t[1] - 1 for t in taken):
+            box = b
             break
+    if box is None:
+        return None
+    taken.append(box)
+    x0, y0, x1, y1 = box
+    if gold:
+        S.fill_rrect(frame, x0, y0, x1, y1, GOLD, 0.95, 8)
+        S.put_text(frame, text, cx + 3, y0 + h / 2, size, "bold", (20, 20, 20), "m", shadow=False)
     else:
-        return False
-    if taken is not None:
-        taken.append(box)
-    cv2.rectangle(img, (x, y), (x + w, y + h), fill, -1, cv2.LINE_AA)
-    cv2.rectangle(img, (x, y), (x + w, y + h), (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.putText(img, text, (x + 5, y + th + 3), FONT, scale, (255, 255, 255) if fill != WHITE_FILL else (30, 30, 30), 1, cv2.LINE_AA)
-    return True
+        S.fill_rrect(frame, x0, y0, x1, y1, S.INK, 0.80, 8)
+        S.fill_rrect(frame, x0, y0 + 3, x0 + 5, y1 - 3, team_col, 1.0, 2)
+        S.put_text(frame, text, cx + 3, y0 + h / 2, size, "bold", S.WHITE, "m", shadow=False)
+    return box
 
 
 def draw_players(scene: Scene, frame: np.ndarray, i: int):
@@ -132,33 +161,52 @@ def draw_players(scene: Scene, frame: np.ndarray, i: int):
     xy = P.pos[vis, i]
     px = world.to_image(i, xy)
     hpx = world.head_height_px(i, xy)
-    order = np.argsort(px[:, 1])
-    chips = []
-    for o in order:
+    ok = (px[:, 0] > -30) & (px[:, 0] < 1950) & (px[:, 1] > 340) & (px[:, 1] < 1110)
+    vis, px, hpx = vis[ok], px[ok], hpx[ok]
+    tint = np.zeros_like(frame[340:])
+    ring = []
+    for o in np.argsort(px[:, 1]):
         m = vis[o]
         x, y = px[o]; h = hpx[o]
-        if not (-30 < x < 1950 and 330 < y < 1110):
-            continue
         team = P.team[m]
-        if P.role[m] == 2:                                              # referee
-            cv2.ellipse(frame, (int(x), int(y)), (int(h * 0.26) + 2, int(h * 0.08) + 1), 0, 0, 360, YELLOW, 2, cv2.LINE_AA)
+        a, b = int(h * 0.30) + 3, int(h * 0.10) + 2
+        if P.role[m] == 2:
+            ring.append((x, y, a, b, GOLD, 2, False))
             continue
         if team < 0:
             continue
-        col = TEAM_FILL[team]
-        r = int(P.role[m] in (3, 4))
-        has = scene.owner[i] == m
-        cv2.ellipse(frame, (int(x), int(y)), (int(h * 0.30) + 2, int(h * 0.095) + 1), 0, 0, 360, (255, 255, 255) if has else col, 3 if has else 2, cv2.LINE_AA)
-        cv2.ellipse(frame, (int(x), int(y)), (int(h * 0.30) + 2, int(h * 0.095) + 1), 0, 0, 360, col, 1, cv2.LINE_AA)
-        sp = P.speed[m, i]
-        if h >= 20 and not np.isnan(sp):
-            label = f"{sp * 3.6:.0f} km/h" if h < 70 else f"#{P.ids[m] % 1000}  {sp * 3.6:.1f} km/h"
-            chips.append((h, x, y, ("GK " if r else "") + label, col, float(np.clip(h / 120, 0.38, 0.6))))
+        col = TEAM[team]
+        cv2.ellipse(tint, (int(x), int(y) - 340), (a + 4, b + 3), 0, 0, 360, col, -1, cv2.LINE_AA)
+        ring.append((x, y, a, b, col, 3 if h > 40 else 2, scene.owner[i] == m))
+    tint = cv2.GaussianBlur(tint, (0, 0), 3)
+    frame[340:] = np.clip(frame[340:].astype(np.int16) + (tint * 0.55).astype(np.int16), 0, 255).astype(np.uint8)
+    for x, y, a, b, col, th, has in ring:
+        cv2.ellipse(frame, (int(x), int(y)), (a, b), 0, 0, 360, (0, 0, 0), th + 2, cv2.LINE_AA)
+        cv2.ellipse(frame, (int(x), int(y)), (a, b), 0, 0, 360, col, th, cv2.LINE_AA)
         if has:
-            cv2.fillPoly(frame, [np.array([[x - 7, y - h - 34], [x + 7, y - h - 34], [x, y - h - 22]], np.int32)], (255, 255, 255), cv2.LINE_AA)
+            pulse = 3 + 3 * np.sin(i / 4.0)
+            cv2.ellipse(frame, (int(x), int(y)), (int(a + 6 + pulse), int(b + 3 + pulse / 2)), 0, 0, 360, (255, 255, 255), 2, cv2.LINE_AA)
     taken = []
-    for h, x, y, label, col, scale in sorted(chips, key=lambda c: -c[0]):
-        _chip(frame, label, (x, y - h - 4), col, scale=scale, taken=taken)
+    for o in np.argsort(-hpx):                 # the nearest (largest) players claim their label space first
+        m = vis[o]
+        x, y = px[o]; h = hpx[o]
+        team = P.team[m]
+        if team < 0 or h < 26 or np.isnan(P.speed[m, i]):
+            continue
+        kmh = P.speed[m, i] * 3.6
+        size = int(np.clip(h * 0.17, 12, 21))
+        txt = f"{kmh:.1f} km/h" if h >= 80 else f"{kmh:.0f} km/h"
+        if P.role[m] in (3, 4):
+            txt = "GK  " + txt
+        box = _pill(frame, txt, size, x, y - h - 6, TEAM[team], taken, gold=kmh >= SPRINT_KMH)
+        if box is not None:
+            if y - h + 4 - box[3] < 40:
+                cv2.line(frame, (int(x), box[3]), (int(x), int(y - h + 4)), TEAM[team], 1, cv2.LINE_AA)
+            if scene.owner[i] == m:
+                cx, cy = int(x), int(box[1] - 12 + 4 * np.sin(i / 5.0))
+                tri = np.array([[cx - 8, cy - 8], [cx + 8, cy - 8], [cx, cy + 5]], np.int32)
+                cv2.fillPoly(frame, [tri], (255, 255, 255), cv2.LINE_AA)
+                cv2.polylines(frame, [tri], True, TEAM[team], 2, cv2.LINE_AA)
 
 
 def draw_ball(scene: Scene, frame: np.ndarray, i: int):
@@ -166,155 +214,273 @@ def draw_ball(scene: Scene, frame: np.ndarray, i: int):
     if np.isnan(scene.ball[i, 0]):
         return
     cur = world.to_image(i, scene.ball[i:i + 1])[0]
-    trail = []
-    for k in range(max(0, i - 24), i + 1):
-        if not np.isnan(scene.ball[k, 0]):
-            trail.append(world.to_image(i, scene.ball[k:k + 1])[0])
-    for a, b, k in zip(trail[:-1], trail[1:], range(len(trail))):
-        if np.hypot(*(a - b)) < 250:
-            c = (int(40 + 215 * k / len(trail)),) * 0
-            cv2.line(frame, tuple(int(v) for v in a), tuple(int(v) for v in b), (0, int(120 + 135 * k / len(trail)), 255), 2, cv2.LINE_AA)
-    col = (0, 215, 255) if scene.ball_measured[i] else (0, 150, 190)
-    cv2.circle(frame, (int(cur[0]), int(cur[1])), 12, (0, 0, 0), 4, cv2.LINE_AA)
-    cv2.circle(frame, (int(cur[0]), int(cur[1])), 12, col, 2, cv2.LINE_AA)
-
-
-def draw_minimap(scene: Scene, i: int) -> np.ndarray:
-    global _PITCH
-    if _PITCH is None:
-        _PITCH = _pitch_image()
-    P, world = scene.P, scene.world
-    img = _PITCH.copy()
-    pad = 14
-    lab, sel = stats.voronoi(P, i)
-    vm = stats.view_mask(world, i)
-    if len(sel) >= 4:
-        layer = np.zeros(lab.shape + (3,), np.uint8)
-        layer[lab == 0] = RED; layer[lab == 1] = WHITE_FILL
-        big = cv2.resize(layer, (int(W.LENGTH * SS), int(W.WIDTH * SS)), interpolation=cv2.INTER_NEAREST)
-        vb = cv2.resize(vm.astype(np.uint8), (big.shape[1], big.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
-        roi = img[pad:pad + big.shape[0], pad:pad + big.shape[1]]
-        mix = (roi * 0.35 + big * 0.65).astype(np.uint8)
-        dim = (roi * 0.8 + big * 0.2).astype(np.uint8)
-        roi[vb] = mix[vb]; roi[~vb] = dim[~vb]
-        lb = cv2.resize(lab.astype(np.uint8) + 1, (big.shape[1], big.shape[0]), interpolation=cv2.INTER_NEAREST)
-        e = np.zeros(lb.shape, bool); e[:, 1:] |= lb[:, 1:] != lb[:, :-1]; e[1:, :] |= lb[1:, :] != lb[:-1, :]
-        roi[e & vb] = (roi[e & vb] * 0.4 + 255 * 0.6).astype(np.uint8)
-        # redraw the pitch lines over the colours
-        base = _PITCH[pad:pad + big.shape[0], pad:pad + big.shape[1]]
-        lines = (base[..., 0] > 200) & (base[..., 1] > 200)
-        roi[lines] = (roi[lines] * 0.4 + np.array([235, 240, 235]) * 0.6).astype(np.uint8)
-    # camera footprint: outline of what the picture shows
-    vb2 = cv2.resize(vm.astype(np.uint8), (int(W.LENGTH * SS), int(W.WIDTH * SS)), interpolation=cv2.INTER_NEAREST)
-    cs, _ = cv2.findContours(vb2, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for c in cs:
-        cv2.polylines(img, [c + pad], True, (255, 255, 255), 1, cv2.LINE_AA)
-    # trail of the ball
-    tr = [scene.ball[k] for k in range(max(0, i - 40), i + 1) if not np.isnan(scene.ball[k, 0])]
-    if len(tr) > 1:
-        pts = to_map(np.array(tr)).astype(np.int32)
-        cv2.polylines(img, [pts], False, (0, 200, 255), 2, cv2.LINE_AA)
-    for m in np.where(~np.isnan(P.pos[:, i, 0]))[0]:
-        x, y = to_map(P.pos[m, i][None])[0]
-        if P.role[m] == 2:
-            cv2.circle(img, (int(x), int(y)), 3, YELLOW, -1, cv2.LINE_AA); continue
-        if P.team[m] < 0:
+    pts = [world.to_image(i, scene.ball[k:k + 1])[0] for k in range(max(0, i - 22), i + 1) if not np.isnan(scene.ball[k, 0])]
+    lay = np.zeros_like(frame)
+    n = len(pts)
+    for k in range(n - 1):
+        a, b = pts[k], pts[k + 1]
+        if np.hypot(*(a - b)) > 260:
             continue
-        col = TEAM_FILL[P.team[m]]
-        keeper = P.role[m] in (3, 4)
-        if keeper:
-            cv2.rectangle(img, (int(x) - 5, int(y) - 5), (int(x) + 5, int(y) + 5), col, -1)
-            cv2.rectangle(img, (int(x) - 5, int(y) - 5), (int(x) + 5, int(y) + 5), (255, 255, 255), 1)
-        else:
-            cv2.circle(img, (int(x), int(y)), 6, col if P.team[m] == 0 else (250, 250, 250), -1, cv2.LINE_AA)
-            cv2.circle(img, (int(x), int(y)), 6, (255, 255, 255) if P.team[m] == 0 else (110, 70, 20), 1, cv2.LINE_AA)
-        if scene.owner[i] == m:
-            cv2.circle(img, (int(x), int(y)), 10, (0, 255, 255), 2, cv2.LINE_AA)
-    if not np.isnan(scene.ball[i, 0]):
-        x, y = to_map(scene.ball[i][None])[0]
-        cv2.circle(img, (int(x), int(y)), 5, (0, 0, 0), -1, cv2.LINE_AA)
-        cv2.circle(img, (int(x), int(y)), 4, (0, 220, 255), -1, cv2.LINE_AA)
-    cv2.rectangle(img, (0, 0), (img.shape[1] - 1, img.shape[0] - 1), (255, 255, 255), 1)
+        t = (k + 1) / n
+        cv2.line(lay, tuple(int(v) for v in a), tuple(int(v) for v in b), (int(40 + 60 * t), int(150 + 80 * t), 255), int(1 + 4 * t), cv2.LINE_AA)
+    g = cv2.GaussianBlur(lay, (0, 0), 5)
+    frame[:] = np.clip(frame.astype(np.int16) + (g * 1.1).astype(np.int16) + (lay * 0.85).astype(np.int16), 0, 255).astype(np.uint8)
+    c = (int(cur[0]), int(cur[1]))
+    pulse = 2 + 2 * np.sin(i / 3.0)
+    cv2.circle(frame, c, int(15 + pulse), (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.circle(frame, c, int(15 + pulse), GOLD if scene.ball_measured[i] else (60, 140, 190), 2, cv2.LINE_AA)
+    cv2.circle(frame, c, 5, (255, 255, 255), -1, cv2.LINE_AA)
+
+
+# ------------------------------------------------------------------ minimap
+
+_BASE = None
+
+
+def _base_pitch() -> np.ndarray:
+    from . import pitch
+    w, h = int(W.LENGTH * SS) + 2 * PAD, int(W.WIDTH * SS) + 2 * PAD
+    img = np.zeros((h, w, 3), np.uint8)
+    img[:] = (34, 74, 36)
+    bw = W.LENGTH * SS / 10
+    for k in range(1, 10, 2):
+        img[PAD:h - PAD, int(PAD + k * bw):int(PAD + (k + 1) * bw)] = (40, 84, 42)
+    for poly in pitch.lines(W.LENGTH, W.WIDTH, parts=("centre", "outline", "boxes")).values():
+        cv2.polylines(img, [to_map(poly).astype(np.int32)], False, (225, 235, 225), 1, cv2.LINE_AA)
     return img
 
 
-def _bar(img, x, y, w, h, frac_red, label_l, label_r):
-    cv2.rectangle(img, (x, y), (x + w, y + h), WHITE_FILL, -1)
-    if not np.isnan(frac_red):
-        cv2.rectangle(img, (x, y), (x + int(w * frac_red), y + h), RED, -1)
-    cv2.rectangle(img, (x, y), (x + w, y + h), (255, 255, 255), 1)
-    cv2.putText(img, label_l, (x + 6, y + h - 6), FONT, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
-    (tw, _), _ = cv2.getTextSize(label_r, FONT, 0.5, 1)
-    cv2.putText(img, label_r, (x + w - tw - 6, y + h - 6), FONT, 0.5, (20, 20, 20), 1, cv2.LINE_AA)
+def to_map(xy: np.ndarray) -> np.ndarray:
+    return np.c_[(xy[:, 0] + W.LENGTH / 2) * SS + PAD, (xy[:, 1] + W.WIDTH / 2) * SS + PAD]
 
 
-def draw_bar(scene: Scene, frame: np.ndarray, i: int):
+def minimap(scene: Scene, i: int) -> np.ndarray:
+    global _BASE
+    if _BASE is None:
+        _BASE = _base_pitch()
+    P, world = scene.P, scene.world
+    img = _BASE.copy()
+    mw, mh = int(W.LENGTH * SS), int(W.WIDTH * SS)
+    vm = stats.view_mask(world, i).astype(np.float32)
+    vm_u = cv2.GaussianBlur(cv2.resize(vm, (mw, mh), interpolation=cv2.INTER_LINEAR), (0, 0), 2)
+    red, wht = _team_idx(P, i)
+    roi = img[PAD:PAD + mh, PAD:PAD + mw]
+    if len(red) and len(wht) and len(red) + len(wht) >= 4:
+        dR = cKDTree(P.pos[red, i]).query(stats.GRIDPTS)[0].reshape(GXX.shape)
+        dW = cKDTree(P.pos[wht, i]).query(stats.GRIDPTS)[0].reshape(GXX.shape)
+        s = ((dW - dR) / (dW + dR + 1e-6)).astype(np.float32)
+        s_u = cv2.resize(s, (mw, mh), interpolation=cv2.INTER_CUBIC)
+        d_u = cv2.resize(np.minimum(dR, dW).astype(np.float32), (mw, mh), interpolation=cv2.INTER_LINEAR)
+        wR = 1 / (1 + np.exp(-s_u * 6.0))
+        alpha = (0.18 + 0.50 * vm_u) * np.clip(1 - (d_u - 3) / 26, 0.25, 1.0)
+        col = wR[..., None] * np.array(RED, np.float32) + (1 - wR[..., None]) * np.array(BLUE, np.float32)
+        roi[:] = (roi * (1 - alpha[..., None]) + col * alpha[..., None]).astype(np.uint8)
+        gy_, gx_ = np.gradient(s_u)
+        d_line = np.abs(s_u) / (np.hypot(gx_, gy_) + 1e-6)
+        la = np.clip(1.5 - d_line / 1.2, 0, 1) * (0.25 + 0.6 * vm_u) * np.clip(1 - (d_u - 2) / 10, 0, 1)
+        roi[:] = (roi * (1 - la[..., None]) + 255 * la[..., None]).astype(np.uint8)
+    roi[:] = (roi * (0.72 + 0.28 * vm_u[..., None])).astype(np.uint8)          # dim what the camera does not see
+    cs, _ = cv2.findContours((vm_u > 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for c in cs:
+        cv2.polylines(roi, [c], True, (255, 255, 255), 1, cv2.LINE_AA)
+    j = max(0, i - 12)                                                          # tails: the last 0.4 s of movement
+    for m in np.where(~np.isnan(P.pos[:, i, 0]) & ~np.isnan(P.pos[:, j, 0]))[0]:
+        if P.team[m] < 0:
+            continue
+        a, b = to_map(P.pos[m, [j, i]]) - PAD
+        cv2.line(roi, tuple(int(v) for v in a), tuple(int(v) for v in b), TEAM[P.team[m]], 2, cv2.LINE_AA)
+    tr = [scene.ball[k] for k in range(max(0, i - 45), i + 1) if not np.isnan(scene.ball[k, 0])]
+    if len(tr) > 1:
+        cv2.polylines(roi, [(to_map(np.array(tr)) - PAD).astype(np.int32)], False, GOLD, 2, cv2.LINE_AA)
+    for m in np.where(~np.isnan(P.pos[:, i, 0]))[0]:
+        c = tuple(int(v) for v in (to_map(P.pos[m, i][None])[0] - PAD))
+        if P.role[m] == 2:
+            cv2.circle(roi, c, 4, GOLD, -1, cv2.LINE_AA)
+            continue
+        if P.team[m] < 0:
+            continue
+        col = TEAM[P.team[m]]
+        if P.role[m] in (3, 4):
+            cv2.rectangle(roi, (c[0] - 6, c[1] - 6), (c[0] + 6, c[1] + 6), (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.rectangle(roi, (c[0] - 4, c[1] - 4), (c[0] + 4, c[1] + 4), col, -1, cv2.LINE_AA)
+        else:
+            cv2.circle(roi, c, 7, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(roi, c, 5, col, -1, cv2.LINE_AA)
+        if scene.owner[i] == m:
+            cv2.circle(roi, c, int(11 + 2 * np.sin(i / 4)), GOLD, 2, cv2.LINE_AA)
+    if not np.isnan(scene.ball[i, 0]):
+        c = tuple(int(v) for v in (to_map(scene.ball[i][None])[0] - PAD))
+        cv2.circle(roi, c, 8, (0, 0, 0), -1, cv2.LINE_AA)
+        cv2.circle(roi, c, 6, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(roi, c, 4, GOLD, -1, cv2.LINE_AA)
+    return img
+
+
+def draw_minimap(scene: Scene, frame: np.ndarray, i: int, dx: int = 0):
+    mm = minimap(scene, i)
+    h, w = mm.shape[:2]
+    x0, y1 = 26 + dx, 1080 - 26
+    top = y1 - h - 40
+    S.panel(frame, x0 - 10, top - 4, x0 + w + 10, y1 + 10, S.INK, 0.93, 18)
+    S.put_text(frame, "TACTICAL VIEW", x0 + 6, top + 18, 14, "bold", (230, 225, 220), "l", spacing=2.0, shadow=False)
+    S.fill_rrect(frame, x0 + w - 190, top + 10, x0 + w - 178, top + 22, RED, 1.0, 3)
+    S.put_text(frame, "RED", x0 + w - 172, top + 17, 13, "bold", S.WHITE, "l", shadow=False)
+    S.fill_rrect(frame, x0 + w - 110, top + 10, x0 + w - 98, top + 22, BLUE, 1.0, 3)
+    S.put_text(frame, "WHITE", x0 + w - 92, top + 17, 13, "bold", S.WHITE, "l", shadow=False)
+    ys0 = top + 34
+    m = S.rrect_mask(w, h, 10)[..., None]
+    cx0, cx1 = max(x0, 0), min(x0 + w, 1920)
+    if cx1 > cx0:
+        roi = frame[ys0:ys0 + h, cx0:cx1]
+        mk, mi = m[:, cx0 - x0:cx1 - x0], mm[:, cx0 - x0:cx1 - x0]
+        roi[:] = (roi * (1 - mk) + mi * mk).astype(np.uint8)
+
+
+# ------------------------------------------------------------------ scoreboard and cards
+
+def _tug(frame, x0, y0, w, h, frac, ca=RED, cb=BLUE):
+    if np.isnan(frac):
+        S.fill_rrect(frame, x0, y0, x0 + w, y0 + h, (85, 75, 68), 1.0, h // 2)
+        return
+    S.fill_rrect(frame, x0, y0, x0 + w, y0 + h, cb, 1.0, h // 2)
+    if frac > 0.01:
+        S.fill_rrect(frame, x0, y0, x0 + max(h, int(w * frac)), y0 + h, ca, 1.0, h // 2)
+        gap = int(x0 + w * frac)
+        cv2.line(frame, (gap, y0), (gap, y0 + h), (255, 255, 255), 2, cv2.LINE_AA)
+
+
+def draw_hud(scene: Scene, frame: np.ndarray, i: int, dy: int = 0):
     t = scene.table
-    ov = frame.copy()
-    cv2.rectangle(ov, (0, 0), (1920, 92), (18, 18, 18), -1)
-    cv2.addWeighted(ov, 0.72, frame, 0.28, 0, frame)
-    sec = i / FPS
-    cv2.putText(frame, "MATCH ANALYTICS", (24, 34), FONT, 0.75, (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"{int(sec // 60):02d}:{sec % 60:04.1f}", (24, 70), FONT, 0.75, (0, 215, 255), 1, cv2.LINE_AA)
-    # possession (cumulative)
+    cx = 960
+    S.panel(frame, cx - 430, 16 + dy, cx + 430, 86 + dy, S.INK, 0.74, 22)
     pr, pw = t["poss"][i]
     tot = pr + pw
-    fr = pr / tot if tot > 0 else np.nan
-    cv2.putText(frame, "POSSESSION", (290, 26), FONT, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-    _bar(frame, 290, 36, 330, 34, fr, "" if np.isnan(fr) else f"{fr * 100:.0f}%", "" if np.isnan(fr) else f"{(1 - fr) * 100:.0f}%")
-    # space control now
-    c = scene.ctrl_s[i]
-    cv2.putText(frame, "SPACE CONTROL (in view)", (650, 26), FONT, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-    _bar(frame, 650, 36, 330, 34, c[0] / (c[0] + c[1]) if not np.isnan(c[0]) else np.nan,
-         "" if np.isnan(c[0]) else f"{c[0] * 100:.0f}%", "" if np.isnan(c[1]) else f"{c[1] * 100:.0f}%")
-    # team spacing
-    a = scene.area_s[i]
-    cv2.putText(frame, "TEAM SPACING m2", (1010, 26), FONT, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-    cv2.putText(frame, "--" if np.isnan(a[0]) else f"{a[0]:.0f}", (1010, 66), FONT, 0.9, (110, 110, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, "--" if np.isnan(a[1]) else f"{a[1]:.0f}", (1115, 66), FONT, 0.9, (255, 200, 110), 1, cv2.LINE_AA)
-    # distance
-    d = t["dist"][i] / 1000
-    cv2.putText(frame, "DISTANCE km (tracked)", (1240, 26), FONT, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"{d[0]:.2f}", (1240, 66), FONT, 0.9, (110, 110, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"{d[1]:.2f}", (1345, 66), FONT, 0.9, (255, 200, 110), 1, cv2.LINE_AA)
-    # ball and passes
-    bs = t["bspeed"][i]
-    cv2.putText(frame, "BALL km/h", (1480, 26), FONT, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-    cv2.putText(frame, "--" if np.isnan(bs) else f"{bs * 3.6:.0f}", (1480, 66), FONT, 0.9, (0, 215, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, "PASSES", (1640, 26), FONT, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-    ps = t["passes"][i]
-    cv2.putText(frame, f"{ps[0]}", (1640, 66), FONT, 0.9, (110, 110, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, f"{ps[1]}", (1720, 66), FONT, 0.9, (255, 200, 110), 1, cv2.LINE_AA)
-    cv2.rectangle(frame, (1790, 30), (1806, 46), RED, -1); cv2.putText(frame, "RED", (1814, 45), FONT, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
-    cv2.rectangle(frame, (1790, 56), (1806, 72), WHITE_FILL, -1); cv2.putText(frame, "WHITE", (1814, 71), FONT, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    ok = tot > 4 * FPS
+    fr = pr / tot if ok else np.nan
+    S.put_text(frame, "POSSESSION", cx, 30 + dy, 12, "bold", (190, 185, 180), "m", spacing=2.5, shadow=False)
+    S.put_text(frame, "RED", cx - 410, 55 + dy, 15, "bold", RED, "l", spacing=1.5, shadow=False)
+    S.put_text(frame, f"{fr * 100:.0f}%" if ok else "--", cx - 346, 56 + dy, 32, "bold", S.WHITE, "l", shadow=False)
+    S.put_text(frame, "WHITE", cx + 410, 55 + dy, 15, "bold", BLUE, "r", spacing=1.5, shadow=False)
+    S.put_text(frame, f"{(1 - fr) * 100:.0f}%" if ok else "--", cx + 346, 56 + dy, 32, "bold", S.WHITE, "r", shadow=False)
+    _tug(frame, cx - 250, 52 + dy, 500, 12, fr)
+    sec = i / FPS
+    S.panel(frame, 24, 16 + dy, 270, 86 + dy, S.INK, 0.74, 22)
+    S.put_text(frame, "AI MATCH ANALYTICS", 44, 33 + dy, 12, "bold", (190, 185, 180), "l", spacing=1.6, shadow=False)
+    if int(sec * 2) % 2 == 0:
+        cv2.circle(frame, (50, 62 + dy), 6, (60, 60, 240), -1, cv2.LINE_AA)
+    S.put_text(frame, f"{int(sec // 60):02d}:{int(sec % 60):02d}", 66, 62 + dy, 28, "bold", S.WHITE, "l", shadow=False)
+    S.put_text(frame, "/ 05:00", 160, 64 + dy, 15, "regular", (170, 165, 160), "l", shadow=False)
+    S.panel(frame, 1650, 16 + dy, 1896, 86 + dy, S.INK, 0.74, 22)
+    S.put_text(frame, "TOP SPEED SO FAR", 1672, 33 + dy, 12, "bold", (190, 185, 180), "l", spacing=1.6, shadow=False)
+    ts = scene.top_kmh[i]
+    S.put_text(frame, f"{ts:.1f}", 1672, 62 + dy, 28, "bold", TEAM[scene.top_team[i]], "l", shadow=False)
+    S.put_text(frame, "km/h", 1672 + S.text_size(f"{ts:.1f}", 28)[0] + 8, 64 + dy, 15, "regular", (170, 165, 160), "l", shadow=False)
+    c, a, ps, d = scene.ctrl_s[i], scene.area_s[i], t["passes"][i], t["dist"][i] / 1000
+    f2 = lambda v, fmt: fmt.format(v) if not np.isnan(v) else "--"
+    cards = [
+        ("SPACE CONTROL", f2(c[0] * 100, "{:.0f}%"), f2(c[1] * 100, "{:.0f}%"), c[0] / (c[0] + c[1]) if not np.isnan(c[0]) else np.nan),
+        ("PASSES", f"{ps[0]}", f"{ps[1]}", np.nan),
+        ("TEAM AREA  m\u00b2", f2(a[0], "{:.0f}"), f2(a[1], "{:.0f}"), np.nan),
+        ("DISTANCE RUN  km", f"{d[0]:.2f}", f"{d[1]:.2f}", np.nan),
+    ]
+    cw, gap = 236, 14
+    x = cx - (len(cards) * cw + (len(cards) - 1) * gap) / 2
+    for title, left, right, frac in cards:
+        S.panel(frame, x, 98 + dy, x + cw, 172 + dy, S.INK, 0.66, 16)
+        S.put_text(frame, title, x + cw / 2, 113 + dy, 11, "bold", (190, 185, 180), "m", spacing=1.8, shadow=False)
+        S.put_text(frame, left, x + 18, 142 + dy, 26, "bold", RED, "l", shadow=False)
+        S.put_text(frame, right, x + cw - 18, 142 + dy, 26, "bold", BLUE, "r", shadow=False)
+        if not np.isnan(frac):
+            _tug(frame, x + 18, 158 + dy, cw - 36, 6, frac)
+        x += cw + gap
 
 
-def draw_frame(scene: Scene, frame: np.ndarray, i: int) -> np.ndarray:
-    ground_voronoi(scene, frame, i)
+def draw_toasts(scene: Scene, frame: np.ndarray, i: int):
+    live = [t for t in scene.toasts if 0 <= i - t[0] < TOAST_S * FPS][-2:]
+    y = 188
+    for f0, kind, title, sub, team in live:
+        age = (i - f0) / FPS
+        a_in = S.ease_back(age / 0.35)
+        al = min(min(a_in, 1.0), 1 - S.ease_in_out((age - (TOAST_S - 0.4)) / 0.4))
+        if al <= 0.02:
+            continue
+        w = 270
+        x0 = 960 - w / 2
+        yy = y - (1 - min(a_in, 1)) * 24
+        S.panel(frame, x0, yy, x0 + w, yy + 44, S.INK, 0.80 * al, 22)
+        S.fill_rrect(frame, x0 + 6, yy + 6, x0 + 12, yy + 38, TEAM[team], al, 3)
+        S.put_text(frame, title, x0 + 28, yy + 22, 17, "bold", S.WHITE, "l", alpha=al, shadow=False, spacing=1.2)
+        S.put_text(frame, sub, x0 + w - 20, yy + 22, 17, "bold", GOLD if kind == "sprint" else TEAM[team], "r", alpha=al, shadow=False)
+        y += 52
+
+
+_VIG = None
+
+
+def _vignette():
+    global _VIG
+    if _VIG is None:
+        yy, xx = np.mgrid[0:1080, 0:1920].astype(np.float32)
+        r = np.hypot((xx - 960) / 1100, (yy - 540) / 700)
+        v = 1 - 0.28 * np.clip(r - 0.55, 0, 1) ** 1.5
+        top = 1 - 0.55 * np.clip(1 - yy / 260, 0, 1) ** 1.4
+        _VIG = (v * top)[..., None].astype(np.float32)
+    return _VIG
+
+
+def draw_frame(scene: Scene, frame: np.ndarray, i: int, hud_in: float = 1.0) -> np.ndarray:
+    frame[:] = (frame * _vignette()).astype(np.uint8)
+    e = S.ease_out(hud_in)
+    if e <= 0.0:
+        return frame
+    base = frame.copy() if e < 1.0 else None
+    ground_overlay(scene, frame, i, strength=e)
     draw_players(scene, frame, i)
     draw_ball(scene, frame, i)
-    mm = draw_minimap(scene, i)
-    h, w = mm.shape[:2]
-    frame[1080 - h - 18:1080 - 18, 18:18 + w] = mm
-    draw_bar(scene, frame, i)
+    draw_minimap(scene, frame, i, dx=int(-(1 - e) * 700))
+    draw_hud(scene, frame, i, dy=int(-(1 - e) * 200))
+    if hud_in >= 1.0:
+        draw_toasts(scene, frame, i)
+    if base is not None:
+        frame[:] = (base * (1 - e) + frame * e).astype(np.uint8)
     return frame
 
 
-def render(scene: Scene, video: Path, out: Path, start: int = 0, end: int | None = None, log=print):
-    cap = cv2.VideoCapture(str(video))
-    n = scene.world.n
-    end = n if end is None else min(end, n)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, start)
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "1920x1080", "-r", "30000/1001", "-i", "-",
-           "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+# ------------------------------------------------------------------ video
+
+def render(scene: Scene, video, out, summary: dict, limit: int | None = None, log=print):
+    """Intro, annotated match and the closing result screens, piped to ffmpeg (h264)."""
+    import subprocess
     import time
+    from . import titles
+
+    n = scene.P.n if limit is None else min(limit, scene.P.n)
+    cap = cv2.VideoCapture(str(video))
+    ok, first_raw = cap.read()
+    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+    first_clean = draw_frame(scene, first_raw.copy(), 0, hud_in=0.0)       # the clean first frame: the intro dissolves into it
+    intro = titles.make_intro_ctx(scene, first_clean, first_raw)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "1920x1080", "-r", f"{FPS}",
+           "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     t0 = time.time()
-    for i in range(start, end):
+    for k in range(titles.N_INTRO):
+        proc.stdin.write(titles.intro_frame(k, intro).tobytes())
+    last = last_raw = None
+    for i in range(n):
         ok, f = cap.read()
         if not ok:
-            break
-        p.stdin.write(draw_frame(scene, f, i).tobytes())
-        if (i - start) % 300 == 0:
-            log(f"  rendered {i - start}/{end - start} frames, {time.time() - t0:.0f}s")
-    p.stdin.close(); p.wait()
+            f = last_raw
+        last_raw = f
+        g = draw_frame(scene, f.copy(), i, hud_in=min(1.0, i / (1.2 * FPS)))
+        last = g
+        proc.stdin.write(g.tobytes())
+        if i % 300 == 0:
+            log(f"  frame {i}/{n}  {(time.time() - t0) / 60:.1f} min elapsed", flush=True)
+    outro = titles.make_outro_ctx(scene, last, summary)
+    for k in range(titles.N_OUTRO):
+        proc.stdin.write(titles.outro_frame(k, outro).tobytes())
+    proc.stdin.close()
+    proc.wait()
+    cap.release()
+    log(f"  wrote {out}  ({titles.N_INTRO + n + titles.N_OUTRO} frames)", flush=True)

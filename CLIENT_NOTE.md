@@ -19,7 +19,7 @@ Left out on purpose: shots and goals (none in the clip and the ball is too small
 
 ## 2. What was produced (`out/`)
 
-`annotated.mp4` (speed chips, ball trail, possession marker, space control painted on the grass, live minimap, stats bar), `report.png`, `players.csv`, `frame_stats.csv`, `positions.csv`, `events.csv`, `summary.json` and highlight clips in `clips/`.
+`annotated.mp4` (title animation, player rings with speed pills, ball trail, space control painted on the grass, live tactical minimap, scoreboard and stat cards, closing final-result screen with heatmaps), `report.png`, `players.csv`, `frame_stats.csv`, `positions.csv`, `events.csv`, `summary.json` and highlight clips in `clips/`.
 
 Headline numbers for the clip: possession Red 40% / White 60% (of the 64% of the time the ball was controlled), 20 passes, ball in Red's attacking third 65% of the time, space control Red 43% / White 57% of the part of the pitch in view, top speed 30.6 km/h, 43 sprints.
 

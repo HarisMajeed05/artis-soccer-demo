@@ -7,7 +7,7 @@ For the client note (what is measured, how accurate, where it breaks, what produ
 
 | file | content |
 |---|---|
-| `annotated.mp4` | the match with player markers and speed chips, ball trail, possession marker, Voronoi space control painted on the grass, a live tactical minimap and a stats bar |
+| `annotated.mp4` | 6 s title animation, the match with player rings and speed pills, ball trail, soft space control painted on the grass, a live tactical minimap, a scoreboard with stat cards and event pop-ups, then a 16 s closing sequence (final result, heatmaps, highlights) |
 | `report.png` | one-page summary: team heatmaps, territory, possession over time, ball map, pass map, team spacing, distance and speed |
 | `players.csv` | one row per tracked player: team, seconds seen, distance, average and top speed, sprints, high-speed runs |
 | `frame_stats.csv` | one row per frame: ball position and speed, possession, space control, team width, depth and hull area, cumulative distance and passes |
