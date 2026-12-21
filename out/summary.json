@@ -1,31 +1,31 @@
 {
  "clip_seconds": 300.0,
  "possession_pct": {
-  "red": 40.4,
-  "white": 59.6
+  "red": 40.1,
+  "white": 59.9
  },
  "ball_controlled_share_of_clip_pct": 63.6,
  "ball_located_pct": 75.8,
  "ball_detected_pct": 60.4,
  "passes": {
   "red": 6,
-  "white": 14
+  "white": 18
  },
  "turnovers_won": {
-  "red": 8,
-  "white": 8
+  "red": 5,
+  "white": 5
  },
  "duels_won": {
-  "red": 12,
-  "white": 9
+  "red": 11,
+  "white": 8
  },
  "space_control_mean_pct": {
-  "red": 43.4,
-  "white": 56.6
+  "red": 38.8,
+  "white": 61.2
  },
  "tracked_distance_km": {
-  "red": 6.27,
-  "white": 5.1
+  "red": 6.12,
+  "white": 5.25
  },
  "top_speed_kmh": 30.6,
  "sprints": 43,
@@ -51,55 +51,55 @@
  },
  "distance_by_speed_band_m": {
   "red": {
-   "walk": 2013.0,
-   "jog": 2811.0,
-   "run": 1205.0,
+   "walk": 1974.0,
+   "jog": 2706.0,
+   "run": 1199.0,
    "sprint": 238.0
   },
   "white": {
-   "walk": 1854.0,
-   "jog": 2150.0,
-   "run": 888.0,
+   "walk": 1893.0,
+   "jog": 2254.0,
+   "run": 894.0,
    "sprint": 210.0
   }
  },
  "field_tilt_pct": {
-  "red": 65.1,
-  "white": 34.9,
+  "red": 34.9,
+  "white": 65.1,
   "note": "ball time in each team's attacking third, share of both"
  },
  "ball": {
   "speed_99_5th_percentile_kmh": 78.0,
   "longest_pass_m": 21.9,
-  "mean_pass_m": 11.0
+  "mean_pass_m": 11.7
  },
  "team_shape_by_phase": {
   "red": {
    "with_ball": {
-    "width_m": 34.8,
-    "depth_m": 21.8,
-    "hull_m2": 443.0,
-    "frames": 2154
+    "width_m": 33.8,
+    "depth_m": 22.0,
+    "hull_m2": 504.0,
+    "frames": 2283
    },
    "without_ball": {
     "width_m": 38.3,
-    "depth_m": 21.9,
-    "hull_m2": 440.0,
-    "frames": 2917
+    "depth_m": 21.6,
+    "hull_m2": 434.0,
+    "frames": 2788
    }
   },
   "white": {
    "with_ball": {
-    "width_m": 46.5,
+    "width_m": 47.3,
     "depth_m": 29.8,
-    "hull_m2": 805.0,
-    "frames": 3046
+    "hull_m2": 831.0,
+    "frames": 2990
    },
    "without_ball": {
-    "width_m": 39.2,
-    "depth_m": 26.7,
-    "hull_m2": 551.0,
-    "frames": 2124
+    "width_m": 37.8,
+    "depth_m": 26.5,
+    "hull_m2": 510.0,
+    "frames": 2180
    }
   }
  }

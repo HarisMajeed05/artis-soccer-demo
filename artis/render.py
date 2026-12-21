@@ -15,8 +15,8 @@ from .stats import FPS, GXX
 RED, BLUE, GOLD = S.RED, S.BLUE, S.GOLD
 TEAM = [RED, BLUE]
 TEAM_NAME = ["RED", "WHITE"]
-SS = 5.0                                  # minimap pixels per metre
-PAD = 12
+SS = 3.4                                  # minimap pixels per metre
+PAD = 9
 SPRINT_KMH = stats.SPRINT * 3.6
 TOAST_S = 2.4
 
@@ -295,40 +295,41 @@ def minimap(scene: Scene, i: int) -> np.ndarray:
     for m in np.where(~np.isnan(P.pos[:, i, 0]))[0]:
         c = tuple(int(v) for v in (to_map(P.pos[m, i][None])[0] - PAD))
         if P.role[m] == 2:
-            cv2.circle(roi, c, 4, GOLD, -1, cv2.LINE_AA)
+            cv2.circle(roi, c, 3, GOLD, -1, cv2.LINE_AA)
             continue
         if P.team[m] < 0:
             continue
         col = TEAM[P.team[m]]
         if P.role[m] in (3, 4):
-            cv2.rectangle(roi, (c[0] - 6, c[1] - 6), (c[0] + 6, c[1] + 6), (255, 255, 255), -1, cv2.LINE_AA)
-            cv2.rectangle(roi, (c[0] - 4, c[1] - 4), (c[0] + 4, c[1] + 4), col, -1, cv2.LINE_AA)
+            cv2.rectangle(roi, (c[0] - 5, c[1] - 5), (c[0] + 5, c[1] + 5), (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.rectangle(roi, (c[0] - 3, c[1] - 3), (c[0] + 3, c[1] + 3), col, -1, cv2.LINE_AA)
         else:
-            cv2.circle(roi, c, 7, (255, 255, 255), -1, cv2.LINE_AA)
-            cv2.circle(roi, c, 5, col, -1, cv2.LINE_AA)
+            cv2.circle(roi, c, 5, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(roi, c, 4, col, -1, cv2.LINE_AA)
         if scene.owner[i] == m:
-            cv2.circle(roi, c, int(11 + 2 * np.sin(i / 4)), GOLD, 2, cv2.LINE_AA)
+            cv2.circle(roi, c, int(8 + 2 * np.sin(i / 4)), GOLD, 2, cv2.LINE_AA)
     if not np.isnan(scene.ball[i, 0]):
         c = tuple(int(v) for v in (to_map(scene.ball[i][None])[0] - PAD))
-        cv2.circle(roi, c, 8, (0, 0, 0), -1, cv2.LINE_AA)
-        cv2.circle(roi, c, 6, (255, 255, 255), -1, cv2.LINE_AA)
-        cv2.circle(roi, c, 4, GOLD, -1, cv2.LINE_AA)
+        cv2.circle(roi, c, 6, (0, 0, 0), -1, cv2.LINE_AA)
+        cv2.circle(roi, c, 5, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(roi, c, 3, GOLD, -1, cv2.LINE_AA)
     return img
 
 
 def draw_minimap(scene: Scene, frame: np.ndarray, i: int, dx: int = 0):
+    """Top right, under the top-speed card; slides in from the right edge."""
     mm = minimap(scene, i)
     h, w = mm.shape[:2]
-    x0, y1 = 26 + dx, 1080 - 26
-    top = y1 - h - 40
-    S.panel(frame, x0 - 10, top - 4, x0 + w + 10, y1 + 10, S.INK, 0.93, 18)
-    S.put_text(frame, "TACTICAL VIEW", x0 + 6, top + 18, 14, "bold", (230, 225, 220), "l", spacing=2.0, shadow=False)
-    S.fill_rrect(frame, x0 + w - 190, top + 10, x0 + w - 178, top + 22, RED, 1.0, 3)
-    S.put_text(frame, "RED", x0 + w - 172, top + 17, 13, "bold", S.WHITE, "l", shadow=False)
-    S.fill_rrect(frame, x0 + w - 110, top + 10, x0 + w - 98, top + 22, BLUE, 1.0, 3)
-    S.put_text(frame, "WHITE", x0 + w - 92, top + 17, 13, "bold", S.WHITE, "l", shadow=False)
-    ys0 = top + 34
-    m = S.rrect_mask(w, h, 10)[..., None]
+    x0 = 1920 - 24 - w + dx
+    top = 104
+    S.panel(frame, x0 - 10, top - 4, x0 + w + 10, top + 34 + h + 10, S.INK, 0.93, 18)
+    S.put_text(frame, "TACTICAL VIEW", x0 + 4, top + 16, 13, "bold", (230, 225, 220), "l", spacing=2.0, shadow=False)
+    S.fill_rrect(frame, x0 + w - 142, top + 10, x0 + w - 132, top + 20, RED, 1.0, 3)
+    S.put_text(frame, "RED", x0 + w - 126, top + 15, 12, "bold", S.WHITE, "l", shadow=False)
+    S.fill_rrect(frame, x0 + w - 84, top + 10, x0 + w - 74, top + 20, BLUE, 1.0, 3)
+    S.put_text(frame, "WHITE", x0 + w - 68, top + 15, 12, "bold", S.WHITE, "l", shadow=False)
+    ys0 = top + 30
+    m = S.rrect_mask(w, h, 9)[..., None]
     cx0, cx1 = max(x0, 0), min(x0 + w, 1920)
     if cx1 > cx0:
         roi = frame[ys0:ys0 + h, cx0:cx1]
@@ -437,7 +438,7 @@ def draw_frame(scene: Scene, frame: np.ndarray, i: int, hud_in: float = 1.0) -> 
     ground_overlay(scene, frame, i, strength=e)
     draw_players(scene, frame, i)
     draw_ball(scene, frame, i)
-    draw_minimap(scene, frame, i, dx=int(-(1 - e) * 700))
+    draw_minimap(scene, frame, i, dx=int((1 - e) * 500))
     draw_hud(scene, frame, i, dy=int(-(1 - e) * 200))
     if hud_in >= 1.0:
         draw_toasts(scene, frame, i)

@@ -21,7 +21,7 @@ Left out on purpose: shots and goals (none in the clip and the ball is too small
 
 `annotated.mp4` (title animation, player rings with speed pills, ball trail, space control painted on the grass, live tactical minimap, scoreboard and stat cards, closing final-result screen with heatmaps), `report.png`, `players.csv`, `frame_stats.csv`, `positions.csv`, `events.csv`, `summary.json` and highlight clips in `clips/`.
 
-Headline numbers for the clip: possession Red 40% / White 60% (of the 64% of the time the ball was controlled), 20 passes, ball in Red's attacking third 65% of the time, space control Red 43% / White 57% of the part of the pitch in view, top speed 30.6 km/h, 43 sprints.
+Headline numbers for the clip: possession Red 40% / White 60% (of the 64% of the time the ball was controlled), 24 passes (Red 6, White 18), ball in White's attacking third 65% of the time (Red defends the right-hand goal), space control Red 39% / White 61% of the part of the pitch in view, top speed 30.6 km/h, 43 sprints.
 
 ## 3. Accuracy: what I measured, and on what
 
@@ -45,9 +45,9 @@ There is no ground truth for this clip (no GPS, no labelled frames), so these ar
 - **Scrums.** When 3 or more players overlap, boxes merge or swap and positions are worth less for a few seconds.
 - **Ball.** Lost behind players, confused with socks, the penalty spot or a spare ball near the goal (seen at 122-140 s). A lofted ball is placed where it appears on the ground, off by several metres while it is in the air.
 - **Possession is sensitive to the ball path.** Changing the ball search (adding a zoomed second look) moved the possession split from 33/67 to 40/60 while every threshold I varied (1.5-3 m, detections only or with gaps filled) stayed within 1 point. Read it as 40/60 give or take 7 points, not as a precise figure.
-- **Possession, passes, turnovers** come from "nearest player to the ball within 2.2 m", not from detecting a touch. A change of owner between teams where the ball barely moved is counted as a duel (21 in the clip), one where the ball travelled as a turnover (16, 8 won by each team). Treat all of these as indicative.
+- **Possession, passes, turnovers** come from "nearest player to the ball within 2.2 m", not from detecting a touch. A change of owner between teams where the ball barely moved is counted as a duel (19 in the clip), one where the ball travelled as a turnover (10, 5 won by each team). Treat all of these as indicative.
 - **Staff and substitutes** standing on the touchline were removed by a rule (they stay still near the line); a rare mistake can remain.
-- **Goalkeepers** are matched to a team by which goal they stand in (Red defends the left goal, so the blue-shirted keeper there counts for Red, the orange keeper at the right goal for White). I did not confirm this against a line-up.
+- **Goalkeepers** are matched to a team by kit: the orange keeper (right-hand goal) is Red's, the blue-shirted keeper (left-hand goal) is White's, so Red defends the right goal. My first version guessed this from where the teams stood and had it backwards; it was corrected after checking with the video, and it changed the passes, space control and field-tilt numbers.
 - **Calibration is semi-manual**: a rough hand estimate of where the camera stands started the fit, and the 105 x 68 m size was confirmed from the line pixels. A different venue would need that start value again.
 
 ## 5. What it takes to make it production-ready

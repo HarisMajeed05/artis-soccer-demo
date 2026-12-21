@@ -204,6 +204,7 @@ class OutroCtx:
     panels: list                          # heat panels (BGR images, label)
     caption: str
     summary: dict
+    red_defends: int = -1
 
 
 def _team_sprints(P):
@@ -286,7 +287,7 @@ def make_outro_ctx(scene, last_annotated: np.ndarray, summary: dict) -> OutroCtx
         ("LONGEST PASS", f"{s['ball']['longest_pass_m']:.1f}", "m", GOLD),
         ("SPRINTS  OVER 21.6 KM/H", f"{s['sprints']}", "runs", S.WHITE),
     ]
-    return OutroCtx(last_annotated, dark(last_annotated, 0.22, 16), rows, tiles, panels, "", s)
+    return OutroCtx(last_annotated, dark(last_annotated, 0.22, 16), rows, tiles, panels, "", s, int(P.red_defends))
 
 
 def TEAM_COL(team):
@@ -366,7 +367,7 @@ def outro_frame(k: int, ctx: OutroCtx) -> np.ndarray:
             area[:] = (area * (1 - m * a) + img * m * a).astype(np.uint8)
             S.fill_rrect(f, x0 + 4, y0 + ph_ + 22, x0 + 16, y0 + ph_ + 34, col, a, 3)
             S.put_text(f, label, x0 + 28, y0 + ph_ + 28, 17, "bold", S.WHITE, "l", alpha=a, spacing=1.0, shadow=False)
-        S.put_text(f, "Red attacked towards the right goal. The camera sees about 43% of the pitch at a time.", 960, 850, 22, "regular", MUTED, "m", alpha=w_b, shadow=False)
+        S.put_text(f, f"Red defended the {'right' if ctx.red_defends > 0 else 'left'} goal. The camera sees about 43% of the pitch at a time.", 960, 850, 22, "regular", MUTED, "m", alpha=w_b, shadow=False)
 
     # ---- highlights and sign-off
     w_c = win(*cc)

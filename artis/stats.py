@@ -42,20 +42,22 @@ class Players:
         self.team = np.where(self.role == 0, 0, np.where(self.role == 1, 1, -1))
 
     def assign_keepers(self):
-        """The orange/blue keeper wears a kit of their own: attach them to the team that defends that goal.
+        """The keepers wear kits of their own: Red's keeper plays in orange, White's in blue (confirmed by watching the clip).
 
-        Outfield players of the defending team are, on average, closer to their own goal than the opponents are, so the team
-        whose mean X (over the frames both are visible) lies on the keeper's side of the other team is theirs.
+        The side Red defends is the side of the goal where the orange keeper stands; the same side test then puts every
+        keeper track on the right team, so the two keepers can never end up on one team.
         """
-        red = np.nanmean(self.pos[self.role == 0][..., 0])
-        white = np.nanmean(self.pos[self.role == 1][..., 0])
-        # red further right of white -> red attack right, defend left
-        self.red_defends = -1 if red > white else 1
+        side = {}
+        for role in (3, 4):
+            sel = np.where(self.role == role)[0]
+            xs = np.concatenate([self.pos[m, ~np.isnan(self.pos[m, :, 0]), 0] for m in sel]) if len(sel) else np.array([])
+            side[role] = 1 if len(xs) and np.median(xs) > 0 else -1
+        self.red_defends = side[3]                         # orange keeper = Red
         for m in range(len(self.role)):
-            if self.role[m] in (3, 4):
-                mx = np.nanmedian(self.pos[m, :, 0])
-                keeper_side = 1 if mx > 0 else -1
-                self.team[m] = 0 if keeper_side == self.red_defends else 1
+            if self.role[m] == 3:
+                self.team[m] = 0
+            elif self.role[m] == 4:
+                self.team[m] = 1
 
     def counted(self) -> np.ndarray:
         """Boolean per track: belongs to a team (player or keeper) and is not an official."""
