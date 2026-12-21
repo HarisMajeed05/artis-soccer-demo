@@ -1,0 +1,106 @@
+{
+ "clip_seconds": 300.0,
+ "possession_pct": {
+  "red": 40.4,
+  "white": 59.6
+ },
+ "ball_controlled_share_of_clip_pct": 63.6,
+ "ball_located_pct": 75.8,
+ "ball_detected_pct": 60.4,
+ "passes": {
+  "red": 6,
+  "white": 14
+ },
+ "turnovers_won": {
+  "red": 8,
+  "white": 8
+ },
+ "duels_won": {
+  "red": 12,
+  "white": 9
+ },
+ "space_control_mean_pct": {
+  "red": 43.4,
+  "white": 56.6
+ },
+ "tracked_distance_km": {
+  "red": 6.27,
+  "white": 5.1
+ },
+ "top_speed_kmh": 30.6,
+ "sprints": 43,
+ "tracks": {
+  "raw": 890,
+  "after_cleaning": 425,
+  "players_kept": 225,
+  "all_after_linking": 284
+ },
+ "team_shape_median_when_6plus_in_view": {
+  "red": {
+   "width_m": 37.6,
+   "depth_m": 21.7,
+   "hull_m2": 441.0,
+   "frames": 8046
+  },
+  "white": {
+   "width_m": 42.9,
+   "depth_m": 29.1,
+   "hull_m2": 701.0,
+   "frames": 8134
+  }
+ },
+ "distance_by_speed_band_m": {
+  "red": {
+   "walk": 2013.0,
+   "jog": 2811.0,
+   "run": 1205.0,
+   "sprint": 238.0
+  },
+  "white": {
+   "walk": 1854.0,
+   "jog": 2150.0,
+   "run": 888.0,
+   "sprint": 210.0
+  }
+ },
+ "field_tilt_pct": {
+  "red": 65.1,
+  "white": 34.9,
+  "note": "ball time in each team's attacking third, share of both"
+ },
+ "ball": {
+  "speed_99_5th_percentile_kmh": 78.0,
+  "longest_pass_m": 21.9,
+  "mean_pass_m": 11.0
+ },
+ "team_shape_by_phase": {
+  "red": {
+   "with_ball": {
+    "width_m": 34.8,
+    "depth_m": 21.8,
+    "hull_m2": 443.0,
+    "frames": 2154
+   },
+   "without_ball": {
+    "width_m": 38.3,
+    "depth_m": 21.9,
+    "hull_m2": 440.0,
+    "frames": 2917
+   }
+  },
+  "white": {
+   "with_ball": {
+    "width_m": 46.5,
+    "depth_m": 29.8,
+    "hull_m2": 805.0,
+    "frames": 3046
+   },
+   "without_ball": {
+    "width_m": 39.2,
+    "depth_m": 26.7,
+    "hull_m2": 551.0,
+    "frames": 2124
+   }
+  }
+ }
+}

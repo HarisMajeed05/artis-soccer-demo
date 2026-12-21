@@ -1,0 +1,13 @@
+{
+ "camera": [
+  1.7325815191192817,
+  0.04624463538752205,
+  -0.0497669996170605,
+  1.465326745954069,
+  -37.240900587170955,
+  5.590090979645619
+ ],
+ "length": 105.0,
+ "width": 68.0,
+ "note": "camera = [world rotation of keyframe 0 (axis angle, 3), camera position X Y Z in metres]; fitted to the white lines of 14 frames, checked on the circle radius, the player heights (1.77 m median at every distance) and a ground map of the line pixels"
+}
